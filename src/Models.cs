@@ -158,6 +158,9 @@ public sealed class AppData
     public SnapshotDto? Master { get; set; }
     public AppSettings Settings { get; set; } = new();
     public bool FirstRunDone { get; set; }
+    /// <summary>Alte → neue Monitor-ID, wenn ein Monitor an einem anderen Anschluss wiedererkannt wurde
+    /// (für Aufträge anderer PCs, die noch die alte ID kennen).</summary>
+    public Dictionary<string, string> MonitorRenames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Maus &amp; Tastatur mit anderen PCs teilen.</summary>
     public ShareSettings Share { get; set; } = new();
 }

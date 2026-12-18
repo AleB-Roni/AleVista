@@ -137,7 +137,7 @@ internal sealed class MainForm : DarkForm
             typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(_tray, null);
         };
         _tray.DoubleClick += (_, _) => ShowFromTray();
-        _ctl.LateNotice += text => { if (!IsDisposed) { SetStatus(text); if (!Visible) _tray.ShowBalloonTip(4000, "AleVista", text, ToolTipIcon.Info); } };
+        _ctl.Notice += text => { if (!IsDisposed) { SetStatus(text); if (!Visible) _tray.ShowBalloonTip(4000, "AleVista", text, ToolTipIcon.Info); } };
 
         // ---------- Ereignisse ----------
         _identify.Click += (_, _) => Identify();

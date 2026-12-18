@@ -25,7 +25,8 @@ src/
   UI/Dialogs.cs         DarkForm-Basis, InputDialog, ConfirmForm (Countdown), IdentifyForm
   UI/ProfileEditorForm.cs  Profil anlegen/bearbeiten
   UI/MainForm.cs        Hauptfenster mit Reitern, Tray, Hotkeys Strg+Alt+1–9, Autostart (HKCU\...\Run)
-  UI/SharePage.cs       Reiter „Maus & Tastatur teilen“, Schlüssel-Dialog
+  UI/SharePage.cs       Reiter „Maus & Tastatur teilen“ bzw. „Andere PCs“, Schlüssel-Dialog
+  UI/FeaturesForm.cs    ⚙ → „Funktionen ein-/ausschalten“
   UI/ShareControls.cs   Toggle, MachineCanvas (Anordnung der PCs, ziehbar), PeerRow, HotkeyCard, TabStrip
   Share/ShareService.cs Maus/Tastatur teilen: Verbindungen, Suche, Kantenwechsel, Weiterleiten/Nachspielen, Zwischenablage
   Share/ShareProtocol.cs Nachrichten, AES-GCM-Kanal (SecureChannel), PeerConnection (Lese-/Schreib-Thread)
@@ -55,6 +56,12 @@ upload-to-github.bat          Upload für Windows
 - Doppelte Verbindungen: es bleibt die, die der PC mit der kleineren `MachineId` aufgebaut hat.
 - **Gemeinsame Profile**: PCs tauschen ihre Monitore als JSON aus (`Displays`, `RemoteDisplays` in `SharePeer.Displays` gespeichert). `Profile.Remote` = Monitorauswahl je anderem PC, `Profile.KeepLocal` = diesen PC nicht ändern. Aktivieren schickt `ApplyDisplays` (dort `AppController.ApplyMonitors`, ohne Bestätigungsdialog), Zurücksetzen `RevertDisplays`. Vorschau über alle PCs: `CombinedPreview` (Gruppe 0 = dieser PC grün, andere blau).
 - Profil-Editor mit verbundenen PCs: „Bildschirme verteilen“ – je physischem Bildschirm eine `ScreenChoiceRow` (PC 1 | PC 2 | Aus). Gleicher Bildschirm an mehreren PCs = gleicher `Edid.PhysicalKey` (Modell + Seriennummer aus der EDID in der Registry); kommt ein Schlüssel an einem PC doppelt vor, wird nicht zusammengefasst (`AppController.ScreenGroups`). Ein PC ohne Bildschirm bleibt unverändert (`KeepLocal` bzw. keine `RemoteSelection`).
+
+### Funktionsschalter
+- `AppSettings.Features` (`FeatureSettings`): `MouseKeyboard`, `SharedProfiles`, `ProfileLinks`. Fehlt der Eintrag (alte data.json), belegt der `AppController`-Konstruktor ihn vor: Maus & Tastatur = `Share.Enabled`, Gemeinsame Profile = es gibt schon Profile mit `Remote`/`KeepLocal`, Verknüpfen = aus.
+- Die Verbindung zu anderen PCs (`ShareService`) läuft nur, wenn `Share.Enabled` **und** `Features.AnyNetwork`. Ohne `MouseKeyboard` werden kein Hook und kein Zwischenablage-Wächter installiert (`_hook == null`); eingehendes `Enter` wird mit `TakeBack` beantwortet. Der Reiter heißt dann „Andere PCs“ und blendet die Maus-Optionen aus.
+- Ohne `SharedProfiles`: `PeersWithDisplays()` liefert nichts (Editor/Vorschau nur dieser PC), `Remote` wird beim Aktivieren ignoriert, eingehende `ApplyDisplays` abgelehnt. Gespeicherte Auswahlen bleiben erhalten.
+- **Profile verknüpfen** (`Profile.Links` → `ProfileLink` mit PeerId/ProfileId/ProfileName): PCs tauschen ihre Profillisten aus (`MsgType.Profiles`, `SharePeer.Profiles`). Aktivieren schickt `ActivateProfile`; der andere PC aktiviert sein Profil über `AppController.ApplyLinked` (Id, sonst Name), ohne Bestätigungsdialog und **ohne seine eigenen Verknüpfungen weiterzuleiten** (keine Schleifen). Zurücksetzen über `RevertDisplays` wie bei gemeinsamen Profilen.
 
 ## Bauen
 - Lokal (Windows, .NET 8 SDK):

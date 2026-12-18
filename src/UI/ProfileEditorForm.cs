@@ -21,6 +21,7 @@ internal sealed class ProfileEditorForm : DarkForm
     readonly List<(string id, CheckBox cb)> _checks = new();              // nur dieser PC
     readonly List<(ScreenGroup group, ScreenChoiceRow row)> _rows = new(); // mehrere PCs
     readonly List<SharePeer> _peers;
+    readonly List<(string peerId, ComboBox cb)> _linkCombos = new();      // verknüpfte Profile
     readonly ComboBox _primary, _hotkey;
     readonly LayoutPreview _preview;
     readonly Label _note;
@@ -75,6 +76,8 @@ internal sealed class ProfileEditorForm : DarkForm
         _hotkey.SelectedIndex = profile.Hotkey is >= 1 and <= 9 ? profile.Hotkey : 0;
         Controls.Add(_hotkey);
         y += S(48);
+
+        if (ctl.Features.ProfileLinks) y = BuildLinks(left, y, colW);
 
         // rechte Spalte: Vorschau
         Controls.Add(MakeLabel("VORSCHAU", Section, TextDim, new Point(rightX, S(20)), rightW));
@@ -148,11 +151,11 @@ internal sealed class ProfileEditorForm : DarkForm
             Controls.Add(MakeLabel("Keine Monitore erkannt.", Body, TextDim, new Point(left, y), colW));
             y += S(30);
         }
-        if (_ctl.Data.Share.Peers.Count > 0)
+        if (_ctl.Features.SharedProfiles && _ctl.Data.Share.Peers.Count > 0)
         {
             y += S(6);
             Controls.Add(MakeLabel(
-                "Andere PCs erscheinen hier, sobald sie über „Maus & Tastatur teilen“ verbunden sind und dieselbe AleVista-Version haben.",
+                "Andere PCs erscheinen hier, sobald sie verbunden sind und dort „Gemeinsame Profile“ eingeschaltet ist (gleiche AleVista-Version).",
                 Small, TextDim, new Point(left, y), colW, S(36)));
             y += S(38);
         }
@@ -227,6 +230,69 @@ internal sealed class ProfileEditorForm : DarkForm
         return list;
     }
 
+    // ---------- Verknüpfte Profile ----------
+
+    int BuildLinks(int left, int y, int colW)
+    {
+        Controls.Add(MakeLabel("VERKNÜPFTE PROFILE AUF ANDEREN PCS", Section, TextDim, new Point(left, y), colW));
+        y += S(22);
+        // PCs mit bekannter Profilliste und PCs, mit denen schon verknüpft ist (auch wenn sie gerade offline sind)
+        var peers = _ctl.Data.Share.Peers
+            .Where(p => p.Profiles is { Count: > 0 } || _profile.Links.Any(l => l.PeerId == p.Id))
+            .ToList();
+        if (peers.Count == 0)
+        {
+            Controls.Add(MakeLabel(
+                "Noch kein anderer PC bekannt. Im Reiter „Andere PCs“ mit demselben Schlüssel verbinden – auf dem anderen PC muss „Profile verknüpfen“ ebenfalls eingeschaltet sein.",
+                Small, TextDim, new Point(left, y), colW, S(36)));
+            return y + S(44);
+        }
+        Controls.Add(MakeLabel("Wird dieses Profil hier aktiviert, schaltet der andere PC auf das gewählte Profil um.",
+            Small, TextDim, new Point(left, y), colW, S(20)));
+        y += S(26);
+
+        int labelW = S(150);
+        foreach (var peer in peers)
+        {
+            Controls.Add(MakeLabel(peer.Name.Length > 0 ? peer.Name : "anderer PC", Body, Theme.Text, new Point(left, y + S(3)), labelW - S(8)));
+            var cb = MakeCombo(new Point(left + labelW, y), Math.Min(colW, S(320)) - labelW);
+            cb.Items.Add(new Item { Id = null, Label = "Nicht verknüpft" });
+            var link = _profile.Links.FirstOrDefault(l => l.PeerId == peer.Id);
+            int sel = 0;
+            foreach (var rp in peer.Profiles ?? new())
+            {
+                cb.Items.Add(new Item { Id = rp.Id, Label = rp.Name });
+                if (link != null && link.ProfileId == rp.Id) sel = cb.Items.Count - 1;
+            }
+            if (link != null && sel == 0)
+            {
+                // Profil ist dort (noch) nicht bekannt – Verknüpfung trotzdem anzeigen und behalten
+                cb.Items.Add(new Item { Id = link.ProfileId, Label = $"{link.ProfileName}  (gerade nicht gemeldet)" });
+                sel = cb.Items.Count - 1;
+            }
+            cb.SelectedIndex = sel;
+            cb.SelectedIndexChanged += (_, _) => { if (!_loading) UpdatePreview(); };
+            _linkCombos.Add((peer.Id, cb));
+            Controls.Add(cb);
+            y += S(36);
+        }
+        return y + S(6);
+    }
+
+    List<ProfileLink> LinkSelection()
+    {
+        if (!_ctl.Features.ProfileLinks) return _profile.Links.Select(l => l.Clone()).ToList();
+        var list = new List<ProfileLink>();
+        foreach (var (peerId, cb) in _linkCombos)
+        {
+            if (cb.SelectedItem is not Item { Id: { } id }) continue;
+            var name = _ctl.Peer(peerId)?.Profiles?.FirstOrDefault(p => p.Id == id)?.Name
+                       ?? _profile.Links.FirstOrDefault(l => l.PeerId == peerId && l.ProfileId == id)?.ProfileName ?? "";
+            list.Add(new ProfileLink { PeerId = peerId, ProfileId = id, ProfileName = name });
+        }
+        return list;
+    }
+
     // ---------- gemeinsam ----------
 
     void OnSelectionChanged()
@@ -270,6 +336,7 @@ internal sealed class ProfileEditorForm : DarkForm
             Hotkey = int.TryParse((_hotkey.SelectedItem as Item)?.Id, out var h) ? h : 0,
             KeepLocal = keepLocal,
             Remote = RemoteSelection(),
+            Links = LinkSelection(),
         };
     }
 
@@ -299,6 +366,8 @@ internal sealed class ProfileEditorForm : DarkForm
             if (d.Monitors.Count == 0) lines.Add("Mindestens ein Monitor muss an sein.");
             lines.Add("Grüner Punkt = Hauptmonitor.");
         }
+        if (d.Links.Count > 0)
+            lines.Add("Verknüpft: " + string.Join(", ", d.Links.Select(l => $"„{_ctl.Peer(l.PeerId)?.Name ?? "anderer PC"}“ → {l.ProfileName}")) + ".");
         _note.Text = string.Join("\n\n", lines);
     }
 
@@ -319,6 +388,7 @@ internal sealed class ProfileEditorForm : DarkForm
         _profile.Hotkey = d.Hotkey;
         _profile.KeepLocal = d.KeepLocal;
         _profile.Remote = d.Remote;
+        _profile.Links = d.Links;
         if (d.Hotkey > 0)
             foreach (var other in _ctl.Data.Profiles)
                 if (other != _profile && other.Hotkey == d.Hotkey) other.Hotkey = 0;

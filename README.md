@@ -14,6 +14,16 @@ Monitorprofile für Windows – Bildschirme (z. B. den Fernseher) per Klick, Tra
 - Autostart im Tray (`--tray`), Daten unter `%APPDATA%\AleVista\data.json`
 - **Maus & Tastatur teilen** (wie „Mouse without Borders“): eine Maus und Tastatur für mehrere PCs, auf denen AleVista läuft – siehe unten
 
+## Funktionen ein- und ausschalten
+
+Unter **⚙ → „Funktionen ein-/ausschalten …“** lassen sich die neueren Funktionen einzeln an- und abschalten:
+
+- **Maus & Tastatur teilen**
+- **Gemeinsame Profile über mehrere PCs** (Bildschirme im Profil auf die PCs verteilen)
+- **Profile verknüpfen**: ein Profil hier mit einem Profil auf einem anderen PC verknüpfen. Wird es hier aktiviert (Karte, Tray, Strg+Alt+1–9), aktiviert der andere PC automatisch sein verknüpftes Profil. Die Verknüpfung stellst du im Profil-Editor unter „Verknüpfte Profile auf anderen PCs“ ein.
+
+Ausgeschaltete Funktionen verschwinden aus Fenster, Tray und Profil-Editor; ihre Einstellungen bleiben gespeichert. Sind nur „Gemeinsame Profile“ und/oder „Profile verknüpfen“ an, heißt der zweite Reiter „Andere PCs“ – dort wird nur verbunden, Maus und Tastatur werden nicht weitergegeben. Die beteiligten PCs brauchen denselben Schlüssel und die Funktion muss auf allen eingeschaltet sein.
+
 ## Maus & Tastatur teilen
 
 Reiter **„Maus & Tastatur teilen“**:

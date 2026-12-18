@@ -2,7 +2,7 @@ using static AleVista.Theme;
 
 namespace AleVista;
 
-/// <summary>Reiter „Maus &amp; Tastatur teilen“.</summary>
+/// <summary>Reiter „Maus &amp; Tastatur teilen“ (bzw. „Andere PCs“, wenn nur gemeinsame/verknüpfte Profile eingeschaltet sind).</summary>
 internal sealed class SharePage : Panel
 {
     readonly ShareService _svc;
@@ -26,6 +26,8 @@ internal sealed class SharePage : Panel
     bool _showKey, _active;
 
     ShareSettings S => _ctl.Data.Share;
+    bool Mouse => _ctl.Features.MouseKeyboard;
+    string ToggleTitle => Mouse ? "Maus & Tastatur teilen" : "Mit anderen PCs verbinden";
 
     public SharePage(ShareService svc, AppController ctl, Form owner, Action<string> status)
     {
@@ -187,6 +189,17 @@ internal sealed class SharePage : Panel
 
     // ---------- Aktualisieren ----------
 
+    /// <summary>Nach Änderung der Funktionen: Optionen für Maus &amp; Tastatur nur zeigen, wenn eingeschaltet.</summary>
+    public void UpdateFeatures()
+    {
+        _enable.Text = ToggleTitle;
+        _enable.Invalidate();
+        foreach (var c in new Control[] { _optEdge, _optCorners, _optClip, _optCursor, _sideItems[9], _hotkeys })
+            c.Visible = Mouse;
+        _peerSignature = ""; // Hinweistexte neu aufbauen
+        RefreshAll();
+    }
+
     public void SetActive(bool active)
     {
         _active = active;
@@ -225,7 +238,9 @@ internal sealed class SharePage : Panel
 
     string StatusText()
     {
-        if (!S.Enabled) return "Aus. Einschalten, um mit einer Maus und Tastatur auch andere PCs zu bedienen, auf denen AleVista läuft.";
+        if (!S.Enabled) return Mouse
+            ? "Aus. Einschalten, um mit einer Maus und Tastatur auch andere PCs zu bedienen, auf denen AleVista läuft."
+            : "Aus. Einschalten, um dich mit anderen PCs zu verbinden, auf denen AleVista läuft (für gemeinsame bzw. verknüpfte Profile).";
         if (_svc.LastError != null) return _svc.LastError;
         if (!_svc.Running) return "Startet …";
         var target = _svc.TargetId;
@@ -233,9 +248,10 @@ internal sealed class SharePage : Panel
         var by = _svc.ControlledById;
         if (by != null) return $"Dieser PC wird gerade von „{NameOf(by)}“ aus bedient.";
         int n = _svc.ConnectedCount;
-        return n == 0
-            ? "Bereit – warte auf andere PCs mit demselben Schlüssel …"
-            : $"Bereit – {n} PC{(n == 1 ? "" : "s")} verbunden. Maus an die Kante schieben, um hinüberzuwechseln.";
+        if (n == 0) return "Bereit – warte auf andere PCs mit demselben Schlüssel …";
+        return Mouse
+            ? $"Bereit – {n} PC{(n == 1 ? "" : "s")} verbunden. Maus an die Kante schieben, um hinüberzuwechseln."
+            : $"Bereit – {n} PC{(n == 1 ? "" : "s")} verbunden. Maus & Tastatur werden nicht weitergegeben (Einstellungen → Funktionen).";
     }
 
     void RebuildPeers()
@@ -255,8 +271,8 @@ internal sealed class SharePage : Panel
             _peerList.Controls.Add(new Label
             {
                 Text = S.Enabled
-                    ? "Noch keine anderen PCs. Auf dem anderen PC AleVista starten, „Maus & Tastatur teilen“ einschalten und denselben Schlüssel eintragen – er erscheint dann automatisch."
-                    : "Schalte oben „Maus & Tastatur teilen“ ein.",
+                    ? $"Noch keine anderen PCs. Auf dem anderen PC AleVista starten, „{ToggleTitle}“ einschalten und denselben Schlüssel eintragen – er erscheint dann automatisch."
+                    : $"Schalte oben „{ToggleTitle}“ ein.",
                 Font = Small, ForeColor = TextDim, BackColor = Bg, UseMnemonic = false,
                 AutoSize = false, Width = width, Height = S(64), Margin = new Padding(0, 0, 0, S(6)),
             });
@@ -265,7 +281,7 @@ internal sealed class SharePage : Panel
         {
             string sub = p.Online ? "verbunden" : "offline";
             if (p.Address.Length > 0) sub += "  ·  " + p.Address;
-            if (p.Number <= 4) sub += $"  ·  Strg+Alt+F{p.Number}";
+            if (Mouse && p.Number <= 4) sub += $"  ·  Strg+Alt+F{p.Number}";
             var row = new PeerRow(p.Id, p.Number, p.Name, sub, p.Online, Peer, width);
             row.MoreClicked += (r, anchor) => ShowPeerMenu(r.PeerId, anchor, new Point(0, anchor.Height + S(4)));
             row.DoubleClick += (_, _) => _svc.SwitchTo(row.PeerId);
@@ -290,12 +306,13 @@ internal sealed class SharePage : Panel
         if (on)
         {
             _svc.Start();
-            if (_svc.Running) _status("Teilen eingeschaltet. Falls Windows nach der Firewall fragt: Zugriff im privaten Netzwerk erlauben.");
+            if (_svc.Running) _status((Mouse ? "Teilen" : "Verbindung") + " eingeschaltet. Falls Windows nach der Firewall fragt: Zugriff im privaten Netzwerk erlauben.");
+            else if (!_ctl.Features.AnyNetwork) _status("Unter ⚙ → Funktionen zuerst eine Funktion für andere PCs einschalten.");
         }
         else
         {
             _svc.Stop();
-            _status("Teilen ausgeschaltet.");
+            _status(Mouse ? "Teilen ausgeschaltet." : "Verbindung zu anderen PCs ausgeschaltet.");
         }
         RefreshAll();
     }
@@ -337,6 +354,7 @@ internal sealed class SharePage : Panel
         var w = _svc.World;
         var p = w.Find(id);
         if (p == null) return;
+        if (p.Local && !Mouse) return;
         var m = DarkMenu();
         if (p.Local)
         {
@@ -345,9 +363,12 @@ internal sealed class SharePage : Panel
         }
         else
         {
-            var go = new ToolStripMenuItem("Zu diesem PC wechseln", null, (_, _) => _svc.SwitchTo(id)) { Enabled = p.Online };
-            if (p.Number <= 4) go.ShortcutKeyDisplayString = $"Strg+Alt+F{p.Number}";
-            m.Items.Add(go);
+            if (Mouse)
+            {
+                var go = new ToolStripMenuItem("Zu diesem PC wechseln", null, (_, _) => _svc.SwitchTo(id)) { Enabled = p.Online };
+                if (p.Number <= 4) go.ShortcutKeyDisplayString = $"Strg+Alt+F{p.Number}";
+                m.Items.Add(go);
+            }
             m.Items.Add(new ToolStripMenuItem("Neu verbinden", null, (_, _) => _svc.Reconnect(id)) { Enabled = S.Enabled && p.Address.Length > 0 });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem("Entfernen", null, (_, _) =>

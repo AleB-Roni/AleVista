@@ -25,6 +25,8 @@ internal enum MsgType : byte
     ApplyDisplays = 14,
     ApplyResult = 15,
     RevertDisplays = 16,
+    Profiles = 17,
+    ActivateProfile = 18,
 }
 
 /// <summary>Bausteine der Nachrichten (Typ-Byte + Inhalt, mit BinaryWriter kodiert).</summary>
@@ -92,6 +94,9 @@ internal static class Proto
     });
     public static byte[] ApplyResult(bool ok, string message) => Build(MsgType.ApplyResult, w => { w.Write(ok); w.Write(message); });
     public static readonly byte[] RevertDisplays = Build(MsgType.RevertDisplays);
+    public static byte[] Profiles(string json) => Build(MsgType.Profiles, w => w.Write(json));
+    public static byte[] ActivateProfile(string profileId, string profileName) =>
+        Build(MsgType.ActivateProfile, w => { w.Write(profileId); w.Write(profileName); });
 
     public static byte[] Arrangement(IEnumerable<(string Id, int X, int Y)> items) => Build(MsgType.Arrangement, w =>
     {

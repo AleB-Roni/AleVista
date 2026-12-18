@@ -577,6 +577,14 @@ internal sealed class TabStrip : Control
         set { if (_selected == value) return; _selected = value; Invalidate(); SelectedChanged?.Invoke(value); }
     }
 
+    /// <summary>Beschriftung eines Reiters ändern.</summary>
+    public void SetLabel(int index, string text)
+    {
+        if (_tabs[index] == text) return;
+        _tabs[index] = text;
+        Invalidate();
+    }
+
     public TabStrip(params string[] tabs)
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |

@@ -35,6 +35,8 @@ public sealed class Profile
     public bool KeepLocal { get; set; }
     /// <summary>Gemeinsames Profil: welche Monitore auf anderen PCs (Maus &amp; Tastatur teilen) an sein sollen.</summary>
     public List<RemoteSelection> Remote { get; set; } = new();
+    /// <summary>Verknüpfte Profile: wird dieses Profil hier aktiviert, schalten die anderen PCs auf das jeweilige Profil um.</summary>
+    public List<ProfileLink> Links { get; set; } = new();
 
     public Profile Duplicate(string newName) => new()
     {
@@ -45,7 +47,26 @@ public sealed class Profile
         Hotkey = 0,
         KeepLocal = KeepLocal,
         Remote = Remote.Select(r => r.Clone()).ToList(),
+        Links = Links.Select(l => l.Clone()).ToList(),
     };
+}
+
+/// <summary>Verknüpfung mit einem Profil auf einem anderen PC.</summary>
+public sealed class ProfileLink
+{
+    public string PeerId { get; set; } = "";
+    public string ProfileId { get; set; } = "";
+    /// <summary>Name zum Anzeigen (und als Ersatz, falls das Profil dort neu angelegt wurde).</summary>
+    public string ProfileName { get; set; } = "";
+
+    public ProfileLink Clone() => new() { PeerId = PeerId, ProfileId = ProfileId, ProfileName = ProfileName };
+}
+
+/// <summary>Profil eines anderen PCs (von dort übermittelt, für verknüpfte Profile).</summary>
+public sealed class RemoteProfile
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
 }
 
 /// <summary>Monitorauswahl für einen anderen PC innerhalb eines gemeinsamen Profils.</summary>
@@ -109,6 +130,24 @@ public sealed class AppSettings
     public int ConfirmSeconds { get; set; } = 15;
     public bool HotkeysEnabled { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
+    /// <summary>Ein-/ausschaltbare Funktionen (null = alte Datei, wird beim Start sinnvoll vorbelegt).</summary>
+    public FeatureSettings? Features { get; set; }
+}
+
+/// <summary>Funktionen, die in den Einstellungen („Funktionen …“) ein- und ausgeschaltet werden können.</summary>
+public sealed class FeatureSettings
+{
+    /// <summary>Maus &amp; Tastatur an andere PCs weitergeben (Kantenwechsel, Strg+Alt+F1–F9, Zwischenablage).</summary>
+    public bool MouseKeyboard { get; set; }
+    /// <summary>Gemeinsame Profile: Bildschirme in einem Profil auf mehrere PCs verteilen.</summary>
+    public bool SharedProfiles { get; set; }
+    /// <summary>Profile verknüpfen: Profil hier aktivieren → anderer PC aktiviert sein verknüpftes Profil.</summary>
+    public bool ProfileLinks { get; set; }
+
+    /// <summary>Braucht irgendeine Funktion die Verbindung zu anderen PCs?</summary>
+    [JsonIgnore] public bool AnyNetwork => MouseKeyboard || SharedProfiles || ProfileLinks;
+
+    public FeatureSettings Clone() => new() { MouseKeyboard = MouseKeyboard, SharedProfiles = SharedProfiles, ProfileLinks = ProfileLinks };
 }
 
 public sealed class AppData
@@ -149,6 +188,8 @@ public sealed class SharePeer
     public DateTime LastSeen { get; set; }
     /// <summary>Zuletzt übermittelte Monitore dieses PCs (bleibt gespeichert, auch wenn er offline ist).</summary>
     public RemoteDisplays? Displays { get; set; }
+    /// <summary>Zuletzt übermittelte Profile dieses PCs (für verknüpfte Profile).</summary>
+    public List<RemoteProfile>? Profiles { get; set; }
 }
 
 public sealed class ShareSettings

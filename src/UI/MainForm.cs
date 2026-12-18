@@ -172,6 +172,7 @@ internal sealed class MainForm : DarkForm
         }
 
         Load += (_, _) => { LayoutHeader(); LayoutCurrent(); };
+        UpdateFeatureUi();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -254,6 +255,17 @@ internal sealed class MainForm : DarkForm
 
     // ---------- Layout ----------
 
+    /// <summary>Reiter und Seiten an die eingeschalteten Funktionen anpassen.</summary>
+    void UpdateFeatureUi()
+    {
+        var f = _ctl.Features;
+        // Ohne Funktion, die andere PCs braucht, gibt es nur die Monitorprofile.
+        _tabs.Visible = f.AnyNetwork;
+        _tabs.SetLabel(1, f.MouseKeyboard ? "Maus & Tastatur teilen" : "Andere PCs");
+        if (!f.AnyNetwork && _tabs.Selected != 0) _tabs.Selected = 0;
+        _sharePage.UpdateFeatures();
+    }
+
     void ShowTab(int index)
     {
         bool share = index == 1;
@@ -299,6 +311,7 @@ internal sealed class MainForm : DarkForm
         RebuildTrayMenu();
         RegisterHotkeys();
         _share.PublishDisplays();
+        _share.PublishProfiles();
     }
 
     void RebuildMonitorList()
@@ -368,8 +381,12 @@ internal sealed class MainForm : DarkForm
             _trayMenu.Items.Add(item);
         }
         _trayMenu.Items.Add(new ToolStripSeparator());
-        _trayMenu.Items.Add(new ToolStripMenuItem("Maus && Tastatur teilen", null, (_, _) => _sharePage.SetEnabled(!_ctl.Data.Share.Enabled))
-            { Checked = _ctl.Data.Share.Enabled });
+        if (_ctl.Features.MouseKeyboard)
+            _trayMenu.Items.Add(new ToolStripMenuItem("Maus && Tastatur teilen", null, (_, _) => _sharePage.SetEnabled(!_ctl.Data.Share.Enabled))
+                { Checked = _ctl.Data.Share.Enabled });
+        else if (_ctl.Features.AnyNetwork)
+            _trayMenu.Items.Add(new ToolStripMenuItem("Mit anderen PCs verbinden", null, (_, _) => _sharePage.SetEnabled(!_ctl.Data.Share.Enabled))
+                { Checked = _ctl.Data.Share.Enabled });
         if (_share.TargetId != null)
             _trayMenu.Items.Add(new ToolStripMenuItem("Maus zurück zu diesem PC", null, (_, _) => _share.ReturnHome()) { ShortcutKeyDisplayString = "Strg+Alt+F1" });
         _trayMenu.Items.Add("Alle aktivieren && einlesen", null, (_, _) => ActivateAllAndLearn());
@@ -427,13 +444,27 @@ internal sealed class MainForm : DarkForm
         var sentTo = new List<string>();
         try
         {
+            if (p.KeepLocal && !_ctl.Features.SharedProfiles)
+            {
+                ShowError($"„{p.Name}“ schaltet nur andere PCs um. „Gemeinsame Profile“ ist in den Einstellungen (⚙ → Funktionen) ausgeschaltet.");
+                return;
+            }
             // Gemeinsames Profil: zuerst die anderen PCs umschalten (läuft dort parallel)
             var offline = new List<string>();
-            foreach (var sel in p.Remote)
+            if (_ctl.Features.SharedProfiles)
+                foreach (var sel in p.Remote)
+                {
+                    if (sel.Monitors.Count == 0) continue;
+                    var name = _ctl.Peer(sel.PeerId)?.Name ?? "anderer PC";
+                    if (_share.RequestApply(sel.PeerId, sel.Monitors, sel.Primary)) sentTo.Add(sel.PeerId);
+                    else offline.Add(name);
+                }
+            // Verknüpfte Profile: der andere PC aktiviert sein eigenes Profil
+            foreach (var link in _ctl.LinksOf(p))
             {
-                if (sel.Monitors.Count == 0) continue;
-                var name = _ctl.Peer(sel.PeerId)?.Name ?? "anderer PC";
-                if (_share.RequestApply(sel.PeerId, sel.Monitors, sel.Primary)) sentTo.Add(sel.PeerId);
+                if (sentTo.Contains(link.PeerId)) continue; // PC wird schon über das gemeinsame Profil umgeschaltet
+                var name = _ctl.Peer(link.PeerId)?.Name ?? "anderer PC";
+                if (_share.RequestActivateProfile(link.PeerId, link.ProfileId, link.ProfileName)) sentTo.Add(link.PeerId);
                 else offline.Add(name);
             }
             string remoteNote = offline.Count > 0 ? $" Nicht verbunden: {string.Join(", ", offline)}." : "";
@@ -635,6 +666,8 @@ internal sealed class MainForm : DarkForm
     {
         var s = _ctl.Data.Settings;
         var m = DarkMenu();
+        m.Items.Add("Funktionen ein-/ausschalten …", null, (_, _) => EditFeatures());
+        m.Items.Add(new ToolStripSeparator());
         m.Items.Add(new ToolStripMenuItem($"Nach dem Umschalten bestätigen ({s.ConfirmSeconds} s)", null, (_, _) =>
             { s.ConfirmAfterSwitch = !s.ConfirmAfterSwitch; _ctl.Save(); }) { Checked = s.ConfirmAfterSwitch });
         m.Items.Add(new ToolStripMenuItem("Tastenkürzel Strg+Alt+1–9", null, (_, _) =>
@@ -647,6 +680,29 @@ internal sealed class MainForm : DarkForm
         m.Items.Add("Beenden", null, (_, _) => ExitApp());
         m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
         m.Show(_gear, new Point(_gear.Width - m.PreferredSize.Width, _gear.Height + S(4)));
+    }
+
+    void EditFeatures()
+    {
+        var before = _ctl.Features.Clone();
+        using var f = new FeaturesForm(_ctl.Features);
+        if (f.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+        var now = f.Result;
+        _ctl.Data.Settings.Features = now;
+        _ctl.Save();
+
+        // Verbindung neu starten, wenn sich etwas geändert hat, das sie betrifft.
+        if (now.MouseKeyboard != before.MouseKeyboard || now.AnyNetwork != before.AnyNetwork)
+        {
+            if (now.AnyNetwork && !_ctl.Data.Share.Enabled)
+                SetStatus($"Zum Verbinden mit anderen PCs im Reiter „{(now.MouseKeyboard ? "Maus & Tastatur teilen" : "Andere PCs")}“ den Schalter oben einschalten.");
+            if (now.AnyNetwork && _ctl.Data.Share.Enabled) _share.Start();
+            else _share.Stop();
+        }
+        UpdateFeatureUi();
+        _sharePage.RefreshAll();
+        RebuildAll();
+        if (_ctl.Data.Share.Enabled || !now.AnyNetwork) SetStatus("Funktionen gespeichert.");
     }
 
     static bool IsAutostart()

@@ -67,7 +67,7 @@ internal sealed class ShareService : IDisposable
     /// <summary>Monitore eines anderen PCs haben sich geändert (oder er ist on-/offline gegangen).</summary>
     public event Action? DisplaysChanged;
 
-    string? _lastDisplaysJson;
+    string? _lastDisplaysJson, _lastProfilesJson;
     DisplaySnapshot? _beforeRemoteApply;
 
     public ShareService(AppController ctl, Action<Action> ui)
@@ -107,8 +107,9 @@ internal sealed class ShareService : IDisposable
     {
         Stop(notify: false);
         LastError = null;
-        _lastDisplaysJson = null;
-        if (!S.Enabled) { RaiseChanged(); return; }
+        _lastDisplaysJson = _lastProfilesJson = null;
+        // Verbindung nur, wenn eine Funktion sie braucht (Einstellungen → Funktionen).
+        if (!S.Enabled || !_ctl.Features.AnyNetwork) { RaiseChanged(); return; }
 
         var key = ShareCrypto.Normalize(S.Key);
         if (key.Length < 8)
@@ -150,11 +151,16 @@ internal sealed class ShareService : IDisposable
         }
         catch { _udp = null; } // Suche im Netzwerk ist optional – manuelles Verbinden geht trotzdem
 
-        _hook = new InputHook(OnMouse, OnKey);
-        _hook.Start();
-        if (!_hook.Installed) LastError = "Maus/Tastatur konnten nicht abgefangen werden – Weitergabe an andere PCs nicht möglich.";
+        // Maus/Tastatur nur abfangen, wenn „Maus & Tastatur teilen“ eingeschaltet ist –
+        // sonst dient die Verbindung nur für gemeinsame bzw. verknüpfte Profile.
+        if (_ctl.Features.MouseKeyboard)
+        {
+            _hook = new InputHook(OnMouse, OnKey);
+            _hook.Start();
+            if (!_hook.Installed) LastError = "Maus/Tastatur konnten nicht abgefangen werden – Weitergabe an andere PCs nicht möglich.";
 
-        try { _clip = new ClipboardWatcher(OnLocalClipboard); } catch { _clip = null; }
+            try { _clip = new ClipboardWatcher(OnLocalClipboard); } catch { _clip = null; }
+        }
         _timer = new System.Threading.Timer(_ => Tick(), null, 300, 3000);
         RaiseChanged();
     }
@@ -253,6 +259,7 @@ internal sealed class ShareService : IDisposable
     /// <summary>Direkt zu einem PC wechseln (Maus landet in der Mitte seines Hauptbildschirms).</summary>
     public void SwitchTo(string id)
     {
+        if (_hook == null) return; // „Maus & Tastatur teilen“ ist ausgeschaltet
         lock (_lock)
         {
             if (id == _myId) { if (_target != null) EndCaptureLocked(null); return; }
@@ -284,6 +291,28 @@ internal sealed class ShareService : IDisposable
         Broadcast(Proto.Displays(json));
     }
 
+    string ProfilesJson() => System.Text.Json.JsonSerializer.Serialize(_ctl.ExportProfiles(), JsonOpts);
+
+    /// <summary>Eigene Profilliste an alle verbundenen PCs schicken (nur bei Änderungen). UI-Thread.</summary>
+    public void PublishProfiles()
+    {
+        if (!_running) return;
+        var json = ProfilesJson();
+        if (json == _lastProfilesJson) return;
+        _lastProfilesJson = json;
+        Broadcast(Proto.Profiles(json));
+    }
+
+    /// <summary>Einen anderen PC bitten, sein verknüpftes Profil zu aktivieren. false = nicht verbunden.</summary>
+    public bool RequestActivateProfile(string peerId, string profileId, string profileName)
+    {
+        PeerConnection? c;
+        lock (_lock) _conns.TryGetValue(peerId, out c);
+        if (c == null || c.IsClosed) return false;
+        c.Send(Proto.ActivateProfile(profileId, profileName));
+        return true;
+    }
+
     /// <summary>Einen anderen PC bitten, genau diese Monitore einzuschalten. false = nicht verbunden.</summary>
     public bool RequestApply(string peerId, List<string> monitors, string? primary)
     {
@@ -307,10 +336,32 @@ internal sealed class ShareService : IDisposable
     void OnApplyRequest(PeerConnection c, List<string> monitors, string? primary)
     {
         if (!_running) return;
+        if (!_ctl.Features.SharedProfiles)
+        {
+            c.Send(Proto.ApplyResult(false, "„Gemeinsame Profile“ ist dort in den Einstellungen ausgeschaltet."));
+            Notice?.Invoke($"„{c.PeerName}“ wollte Monitore umschalten – „Gemeinsame Profile“ ist hier ausgeschaltet.");
+            return;
+        }
         try { _beforeRemoteApply = DisplayManager.CaptureActive(); } catch { _beforeRemoteApply = null; }
         var r = _ctl.ApplyMonitors(monitors, primary);
         c.Send(Proto.ApplyResult(r.Ok, r.Message));
         Notice?.Invoke(r.Ok ? $"Monitore von „{c.PeerName}“ aus umgeschaltet." : $"Umschalten von „{c.PeerName}“ aus fehlgeschlagen: {r.Message}");
+    }
+
+    void OnActivateProfileRequest(PeerConnection c, string profileId, string profileName)
+    {
+        if (!_running) return;
+        if (!_ctl.Features.ProfileLinks)
+        {
+            c.Send(Proto.ApplyResult(false, "„Profile verknüpfen“ ist dort in den Einstellungen ausgeschaltet."));
+            Notice?.Invoke($"„{c.PeerName}“ wollte „{profileName}“ aktivieren – „Profile verknüpfen“ ist hier ausgeschaltet.");
+            return;
+        }
+        try { _beforeRemoteApply = DisplayManager.CaptureActive(); } catch { _beforeRemoteApply = null; }
+        // Verknüpfte Profile werden hier nicht weitergeleitet – so kann keine Schleife zwischen den PCs entstehen.
+        var r = _ctl.ApplyLinked(profileId, profileName);
+        c.Send(Proto.ApplyResult(r.Ok, r.Message));
+        Notice?.Invoke(r.Ok ? $"„{profileName}“ aktiviert (verknüpft mit „{c.PeerName}“)." : $"Verknüpftes Profil von „{c.PeerName}“ fehlgeschlagen: {r.Message}");
     }
 
     void OnRevertRequest(PeerConnection c)
@@ -529,6 +580,7 @@ internal sealed class ShareService : IDisposable
             if (string.CompareOrdinal(_myId, conn.PeerId) < 0) SendArrangement();
             Notice?.Invoke($"„{conn.PeerName}“ verbunden.");
             try { conn.Send(Proto.Displays(DisplaysJson())); } catch { }
+            try { conn.Send(Proto.Profiles(ProfilesJson())); } catch { }
             Changed?.Invoke();
             DisplaysChanged?.Invoke();
         });
@@ -595,6 +647,29 @@ internal sealed class ShareService : IDisposable
                 });
                 break;
             }
+            case MsgType.Profiles:
+            {
+                var json = r.ReadString();
+                List<RemoteProfile>? list = null;
+                try { list = System.Text.Json.JsonSerializer.Deserialize<List<RemoteProfile>>(json, JsonOpts); } catch { }
+                if (list == null) break;
+                _ui(() =>
+                {
+                    var p = S.Peers.FirstOrDefault(x => x.Id == c.PeerId);
+                    if (p == null) return;
+                    p.Profiles = list;
+                    _ctl.Save();
+                    DisplaysChanged?.Invoke();
+                });
+                break;
+            }
+            case MsgType.ActivateProfile:
+            {
+                var id = r.ReadString();
+                var name = r.ReadString();
+                _ui(() => OnActivateProfileRequest(c, id, name));
+                break;
+            }
             case MsgType.ApplyDisplays:
             {
                 int n = r.ReadInt32();
@@ -618,12 +693,19 @@ internal sealed class ShareService : IDisposable
             case MsgType.Clipboard:
             {
                 var text = r.ReadString();
+                if (_hook == null) break; // „Maus & Tastatur teilen“ ist hier ausgeschaltet
                 _ui(() => OnRemoteClipboard(text));
                 break;
             }
             case MsgType.Enter:
             {
                 var p = new Point(r.ReadInt32(), r.ReadInt32());
+                if (_hook == null)
+                {
+                    // „Maus & Tastatur teilen“ ist hier ausgeschaltet → Steuerung sofort zurückgeben.
+                    c.Send(Proto.TakeBack);
+                    break;
+                }
                 lock (_lock)
                 {
                     if (_controlledBy != c.PeerId) ReleaseInjectedLocked();

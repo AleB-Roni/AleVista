@@ -49,7 +49,16 @@ public sealed class AppController
         Data = data;
         try { Master = data.Master != null ? DisplaySnapshot.FromDto(data.Master) : null; }
         catch { Master = null; data.Master = null; }
+        // Ältere Datei ohne Funktionsschalter: Funktionen, die schon benutzt werden, bleiben an.
+        data.Settings.Features ??= new FeatureSettings
+        {
+            MouseKeyboard = data.Share.Enabled,
+            SharedProfiles = data.Profiles.Any(p => p.KeepLocal || p.Remote.Count > 0),
+        };
     }
+
+    /// <summary>Ein-/ausschaltbare Funktionen (Einstellungen → „Funktionen …“).</summary>
+    public FeatureSettings Features => Data.Settings.Features!;
 
     public void Save() => Store.Save(Data);
     public void NotifyChanged() { Save(); Changed?.Invoke(); }
@@ -186,6 +195,8 @@ public sealed class AppController
 
     public ApplyResult Apply(Profile p)
     {
+        if (p.KeepLocal && !Features.SharedProfiles)
+            return ApplyResult.Fail("Dieses Profil schaltet nur andere PCs um. „Gemeinsame Profile“ ist in den Einstellungen (⚙ → Funktionen) ausgeschaltet.");
         if (p.KeepLocal)
             return ApplyResult.Fail("Dieses Profil schaltet nur andere PCs um – das geht nur über das laufende AleVista (Fenster, Tray oder Tastenkürzel).");
         var s = BuildSnapshot(p);
@@ -202,6 +213,7 @@ public sealed class AppController
             if (Current == null || Current.Count == 0 || !Current.MonitorSet().SetEquals(p.Monitors)) return false;
             any = true;
         }
+        if (!Features.SharedProfiles) return any;
         foreach (var r in p.Remote)
         {
             var peer = Peer(r.PeerId);
@@ -217,8 +229,30 @@ public sealed class AppController
 
     public SharePeer? Peer(string id) => Data.Share.Peers.FirstOrDefault(p => p.Id == id);
 
-    /// <summary>Andere PCs, deren Monitore bekannt sind.</summary>
-    public List<SharePeer> PeersWithDisplays() => Data.Share.Peers.Where(p => p.Displays != null && p.Displays.Monitors.Count > 0).ToList();
+    /// <summary>Andere PCs, deren Monitore bekannt sind (leer, wenn „Gemeinsame Profile“ ausgeschaltet ist).</summary>
+    public List<SharePeer> PeersWithDisplays() => !Features.SharedProfiles ? new() :
+        Data.Share.Peers.Where(p => p.Displays != null && p.Displays.Monitors.Count > 0).ToList();
+
+    /// <summary>Andere PCs, deren Profile bekannt sind (für verknüpfte Profile).</summary>
+    public List<SharePeer> PeersWithProfiles() => Data.Share.Peers.Where(p => p.Profiles != null && p.Profiles.Count > 0).ToList();
+
+    /// <summary>Profile dieses PCs für andere PCs (verknüpfte Profile).</summary>
+    public List<RemoteProfile> ExportProfiles() =>
+        Data.Profiles.Select(p => new RemoteProfile { Id = p.Id, Name = p.Name }).ToList();
+
+    /// <summary>Wirksame Verknüpfungen eines Profils (leer, wenn „Profile verknüpfen“ ausgeschaltet ist).</summary>
+    public List<ProfileLink> LinksOf(Profile p) =>
+        Features.ProfileLinks ? p.Links.Where(l => l.PeerId.Length > 0 && l.ProfileId.Length > 0).ToList() : new();
+
+    /// <summary>Auftrag eines anderen PCs über ein verknüpftes Profil: hier dieses Profil aktivieren (ohne Weiterleitung).</summary>
+    public ApplyResult ApplyLinked(string profileId, string profileName)
+    {
+        var p = Data.Profiles.FirstOrDefault(x => x.Id == profileId)
+                ?? Data.Profiles.FirstOrDefault(x => x.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
+        if (p == null) return ApplyResult.Fail($"Das verknüpfte Profil „{profileName}“ gibt es dort nicht mehr.");
+        if (p.KeepLocal) return ApplyResult.Fail($"„{p.Name}“ schaltet nur andere PCs um und kann nicht verknüpft ausgelöst werden.");
+        return Apply(p);
+    }
 
     /// <summary>Monitore dieses PCs für andere PCs beschreiben.</summary>
     public RemoteDisplays ExportDisplays()
@@ -344,6 +378,7 @@ public sealed class AppController
     {
         var cp = new CombinedPreview();
         var local = PreviewFor(p);
+        if (!Features.SharedProfiles) { cp.Items.AddRange(local); return cp; }
         if (p.KeepLocal) local = local.Select(i => i with { Enabled = false, Primary = false }).ToList();
         int g = 1;
         bool remote = false;

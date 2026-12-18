@@ -151,13 +151,15 @@ internal sealed class ProfileCard : Control
         var parts = new List<string>();
         if (p.KeepLocal) parts.Add("Dieser PC unverändert");
         else parts.Add(p.Fixed != null ? $"{on} Monitor{(on == 1 ? "" : "e")} · feste Anordnung" : $"{on} von {total} Monitoren an");
-        foreach (var r in p.Remote)
+        foreach (var r in ctl.Features.SharedProfiles ? p.Remote : new())
         {
             var peer = ctl.Peer(r.PeerId);
             if (peer == null) continue;
             int rt = peer.Displays?.Monitors.Count(m => m.InMaster) ?? 0;
             parts.Add(rt > 0 ? $"{peer.Name}: {r.Monitors.Count} von {rt}" : $"{peer.Name}: {r.Monitors.Count}");
         }
+        foreach (var l in ctl.LinksOf(p))
+            parts.Add($"↔ {ctl.Peer(l.PeerId)?.Name ?? "anderer PC"}: {l.ProfileName}");
         if (p.Hotkey is >= 1 and <= 9) parts.Add($"Strg+Alt+{p.Hotkey}");
         _summary = string.Join("  ·  ", parts);
 

@@ -368,6 +368,7 @@ internal sealed class ShareService : IDisposable
     {
         var before = _beforeRemoteApply;
         _beforeRemoteApply = null;
+        _ctl.CancelRetry();
         if (before == null || !_running) return;
         var r = DisplayManager.Apply(before);
         Notice?.Invoke(r.Ok ? $"Vorherige Anordnung wiederhergestellt (auf Wunsch von „{c.PeerName}“)." : "Zurücksetzen fehlgeschlagen: " + r.Message);

@@ -40,6 +40,10 @@ public sealed class AppController
     public string? LastError { get; private set; }
 
     public event Action? Changed;
+    /// <summary>Meldung, wenn fehlende Monitore nachträglich eingeschaltet wurden (oder nicht).</summary>
+    public event Action<string>? LateNotice;
+
+    System.Windows.Forms.Timer? _retryTimer;
 
     /// <summary>Ist ein anderer PC gerade verbunden? (wird vom Hauptfenster gesetzt)</summary>
     public Func<string, bool> IsPeerOnline { get; set; } = _ => false;
@@ -205,6 +209,58 @@ public sealed class AppController
         return DisplayManager.Apply(s);
     }
 
+    /// <summary>
+    /// Wie <see cref="Apply"/>, aber Monitore, die Windows gerade nicht meldet (z. B. DisplayPort-Monitor im Standby
+    /// oder auf dem Eingang eines anderen PCs), werden bis zu 20 s beobachtet und nachträglich eingeschaltet.
+    /// Nur vom UI-Thread aufrufen.
+    /// </summary>
+    public ApplyResult ApplyAndWatch(Profile p)
+    {
+        CancelRetry();
+        var r = Apply(p);
+        if (r.Ok && r.Missing.Count > 0) WatchMissing(p, r.Missing, DateTime.Now.AddSeconds(20));
+        return r;
+    }
+
+    /// <summary>Nachträgliches Einschalten abbrechen (z. B. beim Zurücksetzen).</summary>
+    public void CancelRetry()
+    {
+        _retryTimer?.Dispose();
+        _retryTimer = null;
+    }
+
+    string Names(IEnumerable<string> ids) => string.Join(", ", ids.Select(id => $"{NameOf(id)} ({NumberOf(id)})"));
+
+    void WatchMissing(Profile p, List<string> missing, DateTime until)
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 1000 };
+        _retryTimer = t;
+        t.Tick += (_, _) =>
+        {
+            if (_retryTimer != t) { t.Dispose(); return; }
+            List<MonitorDesc> conn;
+            try { conn = DisplayManager.GetConnectedMonitors(); } catch { conn = new(); }
+            var back = missing.Where(id => conn.Any(m => Cmp.Equals(m.Id, id))).ToList();
+            if (back.Count == 0)
+            {
+                if (DateTime.Now < until) return;
+                CancelRetry();
+                LateNotice?.Invoke($"„{p.Name}“: Windows meldet {Names(missing)} nicht – Monitor eingeschaltet und am richtigen Eingang?");
+                return;
+            }
+            CancelRetry();
+            var r = Apply(p);
+            if (!r.Ok)
+            {
+                LateNotice?.Invoke($"„{p.Name}“: {Names(back)} nachträglich einschalten fehlgeschlagen: {r.Message}");
+                return;
+            }
+            LateNotice?.Invoke($"„{p.Name}“: {Names(back)} nachträglich eingeschaltet.");
+            if (r.Missing.Count > 0 && DateTime.Now < until) WatchMissing(p, r.Missing, until);
+        };
+        t.Start();
+    }
+
     public bool IsProfileActive(Profile p)
     {
         bool any = false;
@@ -251,7 +307,7 @@ public sealed class AppController
                 ?? Data.Profiles.FirstOrDefault(x => x.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
         if (p == null) return ApplyResult.Fail($"Das verknüpfte Profil „{profileName}“ gibt es dort nicht mehr.");
         if (p.KeepLocal) return ApplyResult.Fail($"„{p.Name}“ schaltet nur andere PCs um und kann nicht verknüpft ausgelöst werden.");
-        return Apply(p);
+        return ApplyAndWatch(p);
     }
 
     /// <summary>Monitore dieses PCs für andere PCs beschreiben.</summary>
@@ -328,7 +384,7 @@ public sealed class AppController
     {
         var known = monitors.Where(InMaster).Distinct(Cmp).ToList();
         if (known.Count == 0) return ApplyResult.Fail("Keiner der gewünschten Monitore ist hier in der Vorlage. Bitte dort einmal „Alle aktivieren & einlesen“.");
-        return Apply(new Profile { Name = "Gemeinsames Profil", Monitors = known, Primary = primary });
+        return ApplyAndWatch(new Profile { Name = "Gemeinsames Profil", Monitors = known, Primary = primary });
     }
 
     static List<PreviewItem> RemoteItems(RemoteDisplays d, HashSet<string>? on, int group)

@@ -137,6 +137,7 @@ internal sealed class MainForm : DarkForm
             typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(_tray, null);
         };
         _tray.DoubleClick += (_, _) => ShowFromTray();
+        _ctl.Notice += text => { if (!IsDisposed) { SetStatus(text); if (!Visible) _tray.ShowBalloonTip(4000, "AleVista", text, ToolTipIcon.Info); } };
 
         // ---------- Ereignisse ----------
         _identify.Click += (_, _) => Identify();
@@ -480,7 +481,7 @@ internal sealed class MainForm : DarkForm
 
             SetStatus($"Schalte auf „{p.Name}“ …");
             Cursor = Cursors.WaitCursor;
-            var r = _ctl.Apply(p);
+            var r = _ctl.ApplyAndWatch(p);
             Cursor = Cursors.Default;
             if (!r.Ok)
             {
@@ -488,7 +489,8 @@ internal sealed class MainForm : DarkForm
                 SetStatus(r.Message);
                 return;
             }
-            SetStatus($"„{p.Name}“ aktiv. {r.Message}{remoteNote}");
+            SetStatus($"„{p.Name}“ aktiv. {r.Message}{remoteNote}" +
+                (r.Missing.Count > 0 ? " Warte bis zu 20 s, ob Windows ihn doch noch meldet …" : ""));
 
             if (_ctl.Data.Settings.ConfirmAfterSwitch && before != null)
             {
@@ -499,6 +501,7 @@ internal sealed class MainForm : DarkForm
                     using var dlg = new ConfirmForm(_ctl.Data.Settings.ConfirmSeconds);
                     if (dlg.ShowDialog() != DialogResult.OK)
                     {
+                        _ctl.CancelRetry();
                         var rr = DisplayManager.Apply(before);
                         foreach (var id in sentTo) _share.RequestRevert(id);
                         SetStatus(rr.Ok ? "Vorherige Anordnung wiederhergestellt." : "Zurücksetzen fehlgeschlagen: " + rr.Message);

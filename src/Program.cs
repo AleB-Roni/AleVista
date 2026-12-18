@@ -53,6 +53,15 @@ internal static class Program
             return 1;
         }
         var r = ctl.Apply(p);
+        // Fehlende Monitore (z. B. DisplayPort im Standby) melden sich oft erst nach ein paar Sekunden → bis zu 15 s warten.
+        for (int i = 0; r.Ok && r.Missing.Count > 0 && i < 15; i++)
+        {
+            Thread.Sleep(1000);
+            List<MonitorDesc> conn;
+            try { conn = DisplayManager.GetConnectedMonitors(); } catch { continue; }
+            if (r.Missing.Any(id => conn.Any(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase))))
+                r = ctl.Apply(p);
+        }
         if (!r.Ok)
         {
             MessageBox.Show(r.Message, "AleVista", MessageBoxButtons.OK, MessageBoxIcon.Warning);

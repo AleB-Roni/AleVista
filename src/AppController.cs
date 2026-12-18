@@ -40,6 +40,10 @@ public sealed class AppController
     public string? LastError { get; private set; }
 
     public event Action? Changed;
+    /// <summary>Hinweis für die Statuszeile (z. B. Monitor nachträglich eingeschaltet oder an anderem Anschluss erkannt).</summary>
+    public event Action<string>? Notice;
+
+    System.Windows.Forms.Timer? _retryTimer;
 
     /// <summary>Ist ein anderer PC gerade verbunden? (wird vom Hauptfenster gesetzt)</summary>
     public Func<string, bool> IsPeerOnline { get; set; } = _ => false;
@@ -86,6 +90,7 @@ public sealed class AppController
             k.ConnectorInstance = m.ConnectorInstance;
             k.LastSeen = DateTime.Now;
         }
+        MigrateMovedMonitors();
 
         // Vorlage lernen: wenn gerade mindestens alle Monitore der Vorlage an sind, ist das die neue Vorlage
         // (so werden auch Umsortierungen in den Windows-Anzeigeeinstellungen übernommen).
@@ -110,6 +115,86 @@ public sealed class AppController
 
         Save();
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Windows vergibt einem Monitor eine neue ID, wenn er an einem anderen Anschluss steckt (z. B. zwei Kabel
+    /// vertauscht). Dann zeigen Vorlage und Profile noch auf die alte, „nicht angeschlossene“ ID und der Monitor
+    /// wird beim Umschalten übersprungen. Gleicher EDID-Schlüssel (Modell + Seriennummer) = gleicher Monitor →
+    /// alte ID überall durch die neue ersetzen. Nur bei eindeutigen Schlüsseln.
+    /// </summary>
+    void MigrateMovedMonitors()
+    {
+        if (Connected.Count == 0) return;
+        var connected = new HashSet<string>(Connected.Select(m => m.Id), Cmp);
+
+        // Alle IDs, auf die etwas verweist, die gerade aber nicht angeschlossen sind
+        var referenced = new HashSet<string>(Cmp);
+        if (Master != null) referenced.UnionWith(Master.MonitorIds);
+        foreach (var p in Data.Profiles)
+        {
+            referenced.UnionWith(p.Monitors);
+            if (p.Fixed != null) referenced.UnionWith(p.Fixed.MonitorIds);
+        }
+        referenced.UnionWith(Data.Monitors.Select(m => m.Id));
+        var stale = referenced.Where(id => !connected.Contains(id)).ToList();
+        if (stale.Count == 0) return;
+
+        string? Key(string id) => Edid.PhysicalKey(id);
+        var connectedByKey = Connected.Select(m => (m.Id, Key: Key(m.Id))).Where(x => x.Key != null)
+            .GroupBy(x => x.Key!, Cmp).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Id, Cmp);
+        var staleByKey = stale.Select(id => (Id: id, Key: Key(id))).Where(x => x.Key != null)
+            .GroupBy(x => x.Key!, Cmp).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Id, Cmp);
+
+        var moved = new List<(string oldId, string newId)>();
+        foreach (var (key, oldId) in staleByKey)
+            if (connectedByKey.TryGetValue(key, out var newId)) moved.Add((oldId, newId));
+        if (moved.Count == 0) return;
+
+        foreach (var (o, n) in moved) RenameMonitor(o, n);
+        if (Master != null) Data.Master = Master.ToDto();
+        Notice?.Invoke(moved.Count == 1
+            ? $"{NameOf(moved[0].newId)} steckt an einem anderen Anschluss – Profile wurden automatisch angepasst."
+            : $"{moved.Count} Monitore stecken an anderen Anschlüssen – Profile wurden automatisch angepasst.");
+    }
+
+    /// <summary>Alte Monitor-ID überall durch die neue ersetzen (Vorlage, Profile, Namen).</summary>
+    void RenameMonitor(string o, string n)
+    {
+        static List<string> Swap(List<string> list, string o, string n) =>
+            list.Select(x => Cmp.Equals(x, o) ? n : x).Distinct(Cmp).ToList();
+
+        // Steckt der neue schon in einem Snapshot, fliegt der alte Pfad raus – sonst wird nur die ID getauscht.
+        DisplaySnapshot Fix(DisplaySnapshot s)
+        {
+            if (s.IndexOf(o) < 0) return s;
+            if (s.IndexOf(n) >= 0) return s.Filter(id => !Cmp.Equals(id, o));
+            for (int i = 0; i < s.MonitorIds.Length; i++)
+                if (Cmp.Equals(s.MonitorIds[i], o)) s.MonitorIds[i] = n;
+            return s;
+        }
+
+        if (Master != null) Master = Fix(Master);
+        foreach (var p in Data.Profiles)
+        {
+            p.Monitors = Swap(p.Monitors, o, n);
+            if (Cmp.Equals(p.Primary, o)) p.Primary = n;
+            if (p.Fixed != null && p.Fixed.MonitorIds.Contains(o, Cmp))
+            {
+                try { p.Fixed = Fix(DisplaySnapshot.FromDto(p.Fixed)).ToDto(); }
+                catch { p.Fixed.MonitorIds = Swap(p.Fixed.MonitorIds, o, n); }
+            }
+        }
+        var oldK = Known(o);
+        var newK = Known(n);
+        if (oldK != null)
+        {
+            if (newK != null && string.IsNullOrWhiteSpace(newK.Alias)) newK.Alias = oldK.Alias;
+            Data.Monitors.Remove(oldK);
+        }
+        foreach (var k in Data.MonitorRenames.Where(kv => Cmp.Equals(kv.Value, o)).Select(kv => kv.Key).ToList())
+            Data.MonitorRenames[k] = n;
+        Data.MonitorRenames[o] = n;
     }
 
     /// <summary>Aktuelle Anordnung als Vorlage übernehmen (nach „Alle aktivieren“).</summary>
@@ -205,6 +290,58 @@ public sealed class AppController
         return DisplayManager.Apply(s);
     }
 
+    /// <summary>
+    /// Wie <see cref="Apply"/>, aber Monitore, die Windows gerade nicht meldet (z. B. DisplayPort-Monitor im Standby
+    /// oder auf dem Eingang eines anderen PCs), werden bis zu 20 s beobachtet und nachträglich eingeschaltet.
+    /// Nur vom UI-Thread aufrufen.
+    /// </summary>
+    public ApplyResult ApplyAndWatch(Profile p)
+    {
+        CancelRetry();
+        var r = Apply(p);
+        if (r.Ok && r.Missing.Count > 0) WatchMissing(p, r.Missing, DateTime.Now.AddSeconds(20));
+        return r;
+    }
+
+    /// <summary>Nachträgliches Einschalten abbrechen (z. B. beim Zurücksetzen).</summary>
+    public void CancelRetry()
+    {
+        _retryTimer?.Dispose();
+        _retryTimer = null;
+    }
+
+    string Names(IEnumerable<string> ids) => string.Join(", ", ids.Select(id => $"{NameOf(id)} ({NumberOf(id)})"));
+
+    void WatchMissing(Profile p, List<string> missing, DateTime until)
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 1000 };
+        _retryTimer = t;
+        t.Tick += (_, _) =>
+        {
+            if (_retryTimer != t) { t.Dispose(); return; }
+            List<MonitorDesc> conn;
+            try { conn = DisplayManager.GetConnectedMonitors(); } catch { conn = new(); }
+            var back = missing.Where(id => conn.Any(m => Cmp.Equals(m.Id, id))).ToList();
+            if (back.Count == 0)
+            {
+                if (DateTime.Now < until) return;
+                CancelRetry();
+                Notice?.Invoke($"„{p.Name}“: Windows meldet {Names(missing)} nicht – Monitor eingeschaltet und am richtigen Eingang?");
+                return;
+            }
+            CancelRetry();
+            var r = Apply(p);
+            if (!r.Ok)
+            {
+                Notice?.Invoke($"„{p.Name}“: {Names(back)} nachträglich einschalten fehlgeschlagen: {r.Message}");
+                return;
+            }
+            Notice?.Invoke($"„{p.Name}“: {Names(back)} nachträglich eingeschaltet.");
+            if (r.Missing.Count > 0 && DateTime.Now < until) WatchMissing(p, r.Missing, until);
+        };
+        t.Start();
+    }
+
     public bool IsProfileActive(Profile p)
     {
         bool any = false;
@@ -251,7 +388,7 @@ public sealed class AppController
                 ?? Data.Profiles.FirstOrDefault(x => x.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
         if (p == null) return ApplyResult.Fail($"Das verknüpfte Profil „{profileName}“ gibt es dort nicht mehr.");
         if (p.KeepLocal) return ApplyResult.Fail($"„{p.Name}“ schaltet nur andere PCs um und kann nicht verknüpft ausgelöst werden.");
-        return Apply(p);
+        return ApplyAndWatch(p);
     }
 
     /// <summary>Monitore dieses PCs für andere PCs beschreiben.</summary>
@@ -326,9 +463,12 @@ public sealed class AppController
     /// <summary>Auftrag eines anderen PCs: genau diese Monitore einschalten (aus der Vorlage abgeleitet).</summary>
     public ApplyResult ApplyMonitors(List<string> monitors, string? primary)
     {
-        var known = monitors.Where(InMaster).Distinct(Cmp).ToList();
+        // Der andere PC kennt evtl. noch die alte ID eines umgesteckten Monitors
+        var known = monitors.Select(id => Data.MonitorRenames.GetValueOrDefault(id) ?? id)
+            .Where(InMaster).Distinct(Cmp).ToList();
+        if (primary != null) primary = Data.MonitorRenames.GetValueOrDefault(primary) ?? primary;
         if (known.Count == 0) return ApplyResult.Fail("Keiner der gewünschten Monitore ist hier in der Vorlage. Bitte dort einmal „Alle aktivieren & einlesen“.");
-        return Apply(new Profile { Name = "Gemeinsames Profil", Monitors = known, Primary = primary });
+        return ApplyAndWatch(new Profile { Name = "Gemeinsames Profil", Monitors = known, Primary = primary });
     }
 
     static List<PreviewItem> RemoteItems(RemoteDisplays d, HashSet<string>? on, int group)

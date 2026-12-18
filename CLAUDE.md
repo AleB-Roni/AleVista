@@ -40,10 +40,12 @@ upload-to-github.bat          Upload für Windows
 
 ## Wichtige Konzepte
 - **Monitor-ID** = `monitorDevicePath` aus `DisplayConfigGetDeviceInfo` (stabil über Neustarts). Fallback: `target:<LUID>:<targetId>`.
+- **Umgesteckte Monitore**: an einem anderen Anschluss bekommt ein Monitor eine neue ID. `AppController.MigrateMovedMonitors()` (in `Refresh`) ersetzt eine nicht angeschlossene, referenzierte ID durch die angeschlossene mit gleichem `Edid.PhysicalKey` (nur wenn der Schlüssel auf beiden Seiten eindeutig ist) – in Vorlage, Profilen (`Monitors`, `Primary`, `Fixed`) und `KnownMonitor` (Alias wird übernommen). `AppData.MonitorRenames` merkt sich alt → neu für Aufträge anderer PCs.
 - **Adapter-LUIDs ändern sich bei jedem Neustart** → `DisplaySnapshot.Adapters` speichert LUID → Adapter-Gerätepfad, `Apply()` mappt auf aktuelle LUIDs um.
 - **Master/Vorlage**: Anordnung mit allen Monitoren an. Wird automatisch neu gelernt, wenn die aktive Konfiguration eine Obermenge der bisherigen ist. Profile ohne `Fixed` werden per `Master.Filter()` + `Layout.Normalize()` abgeleitet.
 - **Fixed-Profile** („Aktuelle Anordnung speichern“): exakte Pfade/Modi als Base64 der blittable Structs (`MemoryMarshal`). Struct-Layouts in `Native.cs` daher nicht ändern (PATH_INFO = 72 Bytes, MODE_INFO = 64 Bytes).
 - `Apply()` versucht zuerst `SDC_USE_SUPPLIED_DISPLAY_CONFIG`, Fallback `SDC_TOPOLOGY_SUPPLIED` ohne Modi.
+- Monitore, die Windows beim Umschalten nicht meldet (`targetAvailable = 0`, z. B. DisplayPort im Standby oder auf dem Eingang eines anderen PCs), überspringt `Apply()`. `AppController.ApplyAndWatch()` beobachtet sie danach bis zu 20 s (WinForms-Timer, UI-Thread) und wendet das Profil erneut an, sobald sie auftauchen; `CancelRetry()` beim Zurücksetzen. CLI (`--profile`) wartet synchron bis zu 15 s.
 - Nach dem Umschalten 15-s-Bestätigung (`ConfirmForm`), sonst Rücksetzen auf den vorherigen Snapshot.
 - In RDP-Sitzungen verweigert Windows `SetDisplayConfig` (Fehler 5) – immer lokal testen.
 

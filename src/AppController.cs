@@ -149,6 +149,23 @@ public sealed class AppController
         var moved = new List<(string oldId, string newId)>();
         foreach (var (key, oldId) in staleByKey)
             if (connectedByKey.TryGetValue(key, out var newId)) moved.Add((oldId, newId));
+
+        // Ausweichlösung, falls die EDID des alten Eintrags nicht (mehr) lesbar ist: gleicher Monitorname.
+        // Nur für angeschlossene Monitore, die die Vorlage noch nicht kennt (= neu aufgetaucht), und nur bei
+        // eindeutigen Namen auf beiden Seiten – zwei gleiche Monitore werden so nie vermischt.
+        string Model(string id) => Known(id)?.FriendlyName?.Trim() ?? "";
+        var usedOld = new HashSet<string>(moved.Select(m => m.oldId), Cmp);
+        var usedNew = new HashSet<string>(moved.Select(m => m.newId), Cmp);
+        var newIds = Connected.Select(m => m.Id).Where(id => !usedNew.Contains(id) && !InMaster(id) && Model(id).Length > 0).ToList();
+        var oldIds = stale.Where(id => !usedOld.Contains(id) && Model(id).Length > 0
+                                       && (InMaster(id) || Data.Profiles.Any(p => p.Monitors.Contains(id, Cmp)))).ToList();
+        foreach (var n in newIds)
+        {
+            var name = Model(n);
+            var olds = oldIds.Where(o => Model(o).Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+            bool newUnique = Connected.Count(m => Model(m.Id).Equals(name, StringComparison.OrdinalIgnoreCase)) == 1;
+            if (olds.Count == 1 && newUnique) moved.Add((olds[0], n));
+        }
         if (moved.Count == 0) return;
 
         foreach (var (o, n) in moved) RenameMonitor(o, n);
@@ -156,6 +173,63 @@ public sealed class AppController
         Notice?.Invoke(moved.Count == 1
             ? $"{NameOf(moved[0].newId)} steckt an einem anderen Anschluss – Profile wurden automatisch angepasst."
             : $"{moved.Count} Monitore stecken an anderen Anschlüssen – Profile wurden automatisch angepasst.");
+    }
+
+    /// <summary>Von Hand: alter (nicht angeschlossener) Eintrag ist derselbe Monitor wie ein angeschlossener.</summary>
+    public void MergeMonitor(string oldId, string newId)
+    {
+        if (Cmp.Equals(oldId, newId)) return;
+        RenameMonitor(oldId, newId);
+        if (Master != null) Data.Master = Master.ToDto();
+        NotifyChanged();
+    }
+
+    /// <summary>Von Hand: nicht angeschlossenen Monitor vergessen (aus Vorlage, Profilen und Liste entfernen).</summary>
+    public void ForgetMonitor(string id)
+    {
+        if (Master != null && Master.IndexOf(id) >= 0 && Master.Count > 1)
+        {
+            Master = Master.Filter(x => !Cmp.Equals(x, id));
+            Data.Master = Master.ToDto();
+        }
+        foreach (var p in Data.Profiles)
+        {
+            p.Monitors = p.Monitors.Where(x => !Cmp.Equals(x, id)).ToList();
+            if (Cmp.Equals(p.Primary, id)) p.Primary = null;
+            if (p.Fixed != null && p.Fixed.MonitorIds.Contains(id, Cmp))
+            {
+                try
+                {
+                    var s = DisplaySnapshot.FromDto(p.Fixed).Filter(x => !Cmp.Equals(x, id));
+                    p.Fixed = s.Count > 0 ? s.ToDto() : null;
+                }
+                catch { p.Fixed = null; }
+            }
+        }
+        var k = Known(id);
+        if (k != null) Data.Monitors.Remove(k);
+        NotifyChanged();
+    }
+
+    /// <summary>Text für die Fehlersuche (Monitore mit IDs, EDID-Schlüssel, Vorlage).</summary>
+    public string Diagnostics()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"AleVista {AppInfo.Version}  ·  {DateTime.Now:yyyy-MM-dd HH:mm}");
+        sb.AppendLine($"Vorlage: {(Master == null ? "keine" : Master.Count + " Monitore")}  ·  Profile: {Data.Profiles.Count}");
+        var ids = OrderedMonitors();
+        foreach (var k in Data.Monitors) if (!ids.Contains(k.Id, Cmp)) ids.Add(k.Id);
+        foreach (var id in ids)
+        {
+            var k = Known(id);
+            sb.AppendLine($"{NumberOf(id)}. {NameOf(id)} [{k?.FriendlyName}] {TechOf(id)}" +
+                          $" | angeschlossen={IsConnected(id)} an={IsActive(id)} Vorlage={InMaster(id)}" +
+                          $" | Profile={Data.Profiles.Count(p => p.Monitors.Contains(id, Cmp))}" +
+                          $" | EDID={Edid.PhysicalKey(id) ?? "–"}");
+            sb.AppendLine("   " + id);
+        }
+        foreach (var (o, n) in Data.MonitorRenames) sb.AppendLine($"umbenannt: {o} → {n}");
+        return sb.ToString();
     }
 
     /// <summary>Alte Monitor-ID überall durch die neue ersetzen (Vorlage, Profile, Namen).</summary>

@@ -273,7 +273,11 @@ internal sealed class MonitorRow : Control
     readonly bool _remote;
     public event Action? RenameClicked;
 
-    public MonitorRow(int number, string name, string sub, bool active, bool connected, int width, bool canRename = true, bool remote = false)
+    /// <summary>Der Knopf rechts (z. B. als Anker für ein Menü).</summary>
+    public Control Button => _rename;
+
+    public MonitorRow(int number, string name, string sub, bool active, bool connected, int width, bool canRename = true, bool remote = false,
+                      string buttonText = "Umbenennen")
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -281,7 +285,7 @@ internal sealed class MonitorRow : Control
         _number = number; _name = name; _sub = sub; _active = active; _connected = connected;
         Size = new Size(width, S(46));
         Margin = new Padding(0, 0, 0, S(6));
-        _rename = new Btn("Umbenennen", back: Surface) { Height = S(26), Font = Small };
+        _rename = new Btn(buttonText, back: Surface) { Height = S(26), Font = Small };
         _rename.FitWidth();
         _rename.Location = new Point(Width - _rename.Width - S(10), (Height - _rename.Height) / 2);
         _rename.Anchor = AnchorStyles.Right | AnchorStyles.Top;

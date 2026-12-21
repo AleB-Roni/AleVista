@@ -14,6 +14,7 @@ Windows-Desktop-App für Monitorprofile: Bildschirme (z. B. einen TV neben drei 
 ## Struktur
 ```
 src/
+  AppInfo.cs            Versionsnummer (aus der Assembly; build.yml setzt -p:Version=1.0.<run_number>)
   Program.cs            Einstieg, Single-Instance (Mutex + EventWaitHandle), CLI (--profile "Name", --tray)
   Native.cs             P/Invoke: CCD-API (QueryDisplayConfig/SetDisplayConfig), Hotkeys, DWM
   DisplayManager.cs     DisplaySnapshot (Pfade+Modi), Layout (Lücken schließen, Hauptmonitor auf 0,0), Apply()
@@ -40,7 +41,7 @@ upload-to-github.bat          Upload für Windows
 
 ## Wichtige Konzepte
 - **Monitor-ID** = `monitorDevicePath` aus `DisplayConfigGetDeviceInfo` (stabil über Neustarts). Fallback: `target:<LUID>:<targetId>`.
-- **Umgesteckte Monitore**: an einem anderen Anschluss bekommt ein Monitor eine neue ID. `AppController.MigrateMovedMonitors()` (in `Refresh`) ersetzt eine nicht angeschlossene, referenzierte ID durch die angeschlossene mit gleichem `Edid.PhysicalKey` (nur wenn der Schlüssel auf beiden Seiten eindeutig ist) – in Vorlage, Profilen (`Monitors`, `Primary`, `Fixed`) und `KnownMonitor` (Alias wird übernommen). `AppData.MonitorRenames` merkt sich alt → neu für Aufträge anderer PCs.
+- **Umgesteckte Monitore**: an einem anderen Anschluss bekommt ein Monitor eine neue ID. `AppController.MigrateMovedMonitors()` (in `Refresh`) ersetzt eine nicht angeschlossene, referenzierte ID durch die angeschlossene mit gleichem `Edid.PhysicalKey` (nur wenn der Schlüssel auf beiden Seiten eindeutig ist) – in Vorlage, Profilen (`Monitors`, `Primary`, `Fixed`) und `KnownMonitor` (Alias wird übernommen). `AppData.MonitorRenames` merkt sich alt → neu für Aufträge anderer PCs. Fallback, wenn die alte EDID nicht lesbar ist: gleicher, eindeutiger Monitorname (nur für angeschlossene Monitore, die noch nicht in der Vorlage sind). Von Hand: in der Monitorliste bei nicht angeschlossenen Monitoren „Optionen ▾“ → „Derselbe Monitor wie“ (`MergeMonitor`) bzw. „Aus der Liste entfernen“ (`ForgetMonitor`). ⚙ → „Monitor-Diagnose kopieren“ (`Diagnostics()`) für die Fehlersuche.
 - **Adapter-LUIDs ändern sich bei jedem Neustart** → `DisplaySnapshot.Adapters` speichert LUID → Adapter-Gerätepfad, `Apply()` mappt auf aktuelle LUIDs um.
 - **Master/Vorlage**: Anordnung mit allen Monitoren an. Wird automatisch neu gelernt, wenn die aktive Konfiguration eine Obermenge der bisherigen ist. Profile ohne `Fixed` werden per `Master.Filter()` + `Layout.Normalize()` abgeleitet.
 - **Fixed-Profile** („Aktuelle Anordnung speichern“): exakte Pfade/Modi als Base64 der blittable Structs (`MemoryMarshal`). Struct-Layouts in `Native.cs` daher nicht ändern (PATH_INFO = 72 Bytes, MODE_INFO = 64 Bytes).

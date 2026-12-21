@@ -40,7 +40,8 @@ internal sealed class MainForm : DarkForm
 
         // ---------- Kopfzeile ----------
         _header = new Panel { Dock = DockStyle.Top, Height = S(84), BackColor = Bg };
-        _header.Controls.Add(MakeLabel("AleVista", Title, Theme.Text, new Point(S(24), S(16)), S(300), S(36)));
+        _header.Controls.Add(MakeLabel("AleVista", Title, Theme.Text, new Point(S(24), S(16)), S(150), S(36)));
+        _header.Controls.Add(MakeLabel("v" + AppInfo.Version, Small, TextDim, new Point(S(176), S(30)), S(120)));
         _header.Controls.Add(MakeLabel("Monitorprofile und eine Maus & Tastatur für mehrere PCs", Body, TextDim, new Point(S(26), S(52)), S(460)));
         _identify = new Btn("Identifizieren");
         _activateAll = new Btn("Alle aktivieren & einlesen");
@@ -125,7 +126,7 @@ internal sealed class MainForm : DarkForm
         _trayMenu = DarkMenu();
         _tray = new NotifyIcon
         {
-            Text = "AleVista – Monitorprofile",
+            Text = $"AleVista {AppInfo.Version} – Monitorprofile",
             Icon = this.Icon ?? SystemIcons.Application,
             ContextMenuStrip = _trayMenu,
             Visible = true,
@@ -323,9 +324,12 @@ internal sealed class MainForm : DarkForm
         int w = _monitorList.Width - S(4) - (_monitorList.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0);
         foreach (var id in _ctl.OrderedMonitors())
         {
-            var row = new MonitorRow(_ctl.NumberOf(id), _ctl.NameOf(id), _ctl.TechOf(id), _ctl.IsActive(id), _ctl.IsConnected(id), Math.Max(S(200), w));
+            bool connected = _ctl.IsConnected(id);
+            var row = new MonitorRow(_ctl.NumberOf(id), _ctl.NameOf(id), _ctl.TechOf(id), _ctl.IsActive(id), connected, Math.Max(S(200), w),
+                buttonText: connected ? "Umbenennen" : "Optionen ▾");
             var monitorId = id;
-            row.RenameClicked += () => RenameMonitor(monitorId);
+            if (connected) row.RenameClicked += () => RenameMonitor(monitorId);
+            else row.RenameClicked += () => ShowStaleMonitorMenu(monitorId, row.Button);
             _monitorList.Controls.Add(row);
         }
 
@@ -605,6 +609,36 @@ internal sealed class MainForm : DarkForm
         SetStatus($"„{name}“ gespeichert (exakte Anordnung inkl. Auflösungen und Positionen).");
     }
 
+    /// <summary>Menü für einen nicht angeschlossenen Monitor: umbenennen, mit einem angeschlossenen zusammenführen, vergessen.</summary>
+    void ShowStaleMonitorMenu(string id, Control anchor)
+    {
+        var m = DarkMenu();
+        m.Items.Add("Umbenennen …", null, (_, _) => RenameMonitor(id));
+        var same = new ToolStripMenuItem("Derselbe Monitor wie");
+        foreach (var other in _ctl.OrderedMonitors().Where(x => _ctl.IsConnected(x)))
+        {
+            var target = other;
+            same.DropDownItems.Add($"{_ctl.NumberOf(target)}  {_ctl.NameOf(target)}  ({_ctl.TechOf(target)})", null, (_, _) =>
+            {
+                _ctl.MergeMonitor(id, target);
+                SetStatus($"Zusammengeführt: Profile verwenden jetzt „{_ctl.NameOf(target)}“ ({_ctl.TechOf(target)}).");
+            });
+        }
+        same.Enabled = same.DropDownItems.Count > 0;
+        m.Items.Add(same);
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(new ToolStripMenuItem("Aus der Liste entfernen", null, (_, _) =>
+        {
+            if (MessageBox.Show(this, $"„{_ctl.NameOf(id)}“ aus der Liste und aus allen Profilen entfernen?\n\n" +
+                                      "Taucht der Monitor wieder auf, erscheint er neu.",
+                                "AleVista", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _ctl.ForgetMonitor(id);
+            SetStatus("Monitor entfernt.");
+        }) { ForeColor = Danger });
+        m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
+        m.Show(anchor, new Point(0, anchor.Height + S(4)));
+    }
+
     void ShowCardMenu(Profile p, Control anchor)
     {
         var m = DarkMenu();
@@ -680,6 +714,12 @@ internal sealed class MainForm : DarkForm
             { s.CloseToTray = !s.CloseToTray; _ctl.Save(); }) { Checked = s.CloseToTray });
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Datenordner öffnen", null, (_, _) => { Directory.CreateDirectory(Store.Folder); OpenUri(Store.Folder); });
+        m.Items.Add("Monitor-Diagnose kopieren", null, (_, _) =>
+        {
+            try { Clipboard.SetText(_ctl.Diagnostics()); SetStatus("Monitor-Diagnose in die Zwischenablage kopiert – einfach in den Chat einfügen."); }
+            catch (Exception ex) { ShowError("Kopieren fehlgeschlagen: " + ex.Message); }
+        });
+        m.Items.Add(new ToolStripMenuItem($"AleVista Version {AppInfo.Version}") { Enabled = false });
         m.Items.Add("Beenden", null, (_, _) => ExitApp());
         m.Closed += (_, _) => BeginInvoke(new Action(m.Dispose));
         m.Show(_gear, new Point(_gear.Width - m.PreferredSize.Width, _gear.Height + S(4)));
